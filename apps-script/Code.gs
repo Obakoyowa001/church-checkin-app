@@ -28,17 +28,6 @@
  * under the shared name; this hasn't been built out further since it
  * wasn't flagged as a real concern.
  *
- * UNITY SUNDAY REGISTRATION CHECK
- *
- * Separate from all of the above: the home page's "Unity Sunday" button
- * leads to a page where people can search whether they've already
- * registered for the event, by name, against the registration form's
- * own response sheet (UNITY_SHEET_NAME — a different sheet from
- * MEMBERS_SHEET, with its own header row and full-name column). This
- * only ever READS that sheet. Registering is done entirely through the
- * Google Form itself, which the same page links out to, so there's no
- * write counterpart here and the Guest sheet is never touched by it.
- *
  * DEPLOY INSTRUCTIONS
  *
  * 1. Open the Google Sheet this is for.
@@ -56,12 +45,6 @@
  *        aren't on row 1 (e.g. 10).
  *      - MEMBERS_FULL_NAME_COL — the column number (1-indexed) with
  *        full names. Defaults to 2 (column B).
- *      - UNITY_SHEET_NAME — the Unity Sunday registration tab name.
- *        Defaults to "UNITY SUNDAY REGISTRATION FORM".
- *      - UNITY_HEADER_ROW — header row (1-indexed) on that sheet.
- *        Defaults to 1.
- *      - UNITY_FULL_NAME_COL — full-name column (1-indexed) on that
- *        sheet. Defaults to 3 (column C).
  *    All of these can be changed later without editing or redeploying
  *    this file — property changes take effect immediately.
  * 5. Deploy → New deployment → select type "Web app".
@@ -94,14 +77,7 @@ var MEMBERS_FULL_NAME_COL = Number(PropertiesService.getScriptProperties().getPr
 var MAX_SEARCH_RESULTS = 8;
 
 var ACTIVE_MEMBERS_CACHE_KEY = 'active_members_v2';
-var ACTIVE_MEMBERS_CACHE_TTL_SECONDS = 900; // 15 minutes — shared by the Guest and Unity Sunday name caches.
-
-// Unity Sunday registration check — read-only, see file header.
-var UNITY_SHEET_NAME =
-  PropertiesService.getScriptProperties().getProperty('UNITY_SHEET_NAME') || 'Unity Sunday Registration';
-var UNITY_HEADER_ROW = Number(PropertiesService.getScriptProperties().getProperty('UNITY_HEADER_ROW')) || 1;
-var UNITY_FULL_NAME_COL = Number(PropertiesService.getScriptProperties().getProperty('UNITY_FULL_NAME_COL')) || 0; // 0 = auto-detect
-var UNITY_NAMES_CACHE_KEY = 'unity_sunday_names_v3';
+var ACTIVE_MEMBERS_CACHE_TTL_SECONDS = 900; // 15 minutes
 
 function doGet(e) {
   return handleRequest(e);
@@ -137,8 +113,6 @@ function handleRequest(e) {
         return jsonOutput(getStats());
       case 'export':
         return jsonOutput(exportAttendance());
-      case 'searchUnity':
-        return jsonOutput(searchUnityRegistrations(data.query || ''));
       default:
         return jsonOutput({ success: false, error: 'Unknown action: ' + data.action });
     }
@@ -220,73 +194,28 @@ function findTodayColumnIndex(headerRowValues) {
 }
 
 /**
- * Reads just one sheet's full-name column (cached, since this is what
- * backs every search keystroke) rather than the whole sheet, which can
- * be wide given the accumulated per-Sunday checkbox columns. Shared by
- * the Guest-sheet search and the Unity Sunday registration check, which
- * read two unrelated sheets the same way.
+ * Reads just the full-name column (cached, since this is what backs
+ * every search keystroke) rather than the whole sheet, which can be
+ * wide given the accumulated per-Sunday checkbox columns.
  */
-function findSheetByNameFuzzy(targetName) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName(targetName);
-  if (sheet) return sheet;
-
-  var allSheets = ss.getSheets();
-  var targetLower = String(targetName).toLowerCase().trim();
-  for (var i = 0; i < allSheets.length; i++) {
-    var nameLower = allSheets[i].getName().toLowerCase().trim();
-    if (nameLower === targetLower) return allSheets[i];
-  }
-
-  // If searching for unity sunday sheet, look for any tab containing "unity"
-  if (targetLower.indexOf('unity') !== -1) {
-    for (var j = 0; j < allSheets.length; j++) {
-      if (allSheets[j].getName().toLowerCase().indexOf('unity') !== -1) {
-        return allSheets[j];
-      }
-    }
-  }
-
-  return null;
-}
-
-function getCachedFullNameColumn(sheetName, headerRow, fullNameCol, cacheKey) {
+function getMemberNamesCached() {
   var cache = CacheService.getScriptCache();
-  var cached = cache.get(cacheKey);
+  var cached = cache.get(ACTIVE_MEMBERS_CACHE_KEY);
   if (cached) {
     return JSON.parse(cached);
   }
 
-  var sheet = findSheetByNameFuzzy(sheetName);
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MEMBERS_SHEET);
   if (!sheet) {
     return null;
   }
 
-  var firstDataRow = headerRow + 1;
+  var firstDataRow = MEMBERS_HEADER_ROW + 1;
   var lastRow = sheet.getLastRow();
   var names = [];
 
-  // Auto-detect full name column if fullNameCol is not explicitly configured
-  if (!fullNameCol || fullNameCol <= 0) {
-    var maxCols = Math.min(sheet.getLastColumn(), 20);
-    if (maxCols > 0) {
-      var headerValues = sheet.getRange(headerRow, 1, 1, maxCols).getValues()[0];
-      for (var c = 0; c < headerValues.length; c++) {
-        var h = String(headerValues[c]).toLowerCase().trim();
-        if (h.indexOf('full name') !== -1 || h.indexOf('name') !== -1) {
-          fullNameCol = c + 1;
-          break;
-        }
-      }
-    }
-    // Fallback if no header matched "name"
-    if (!fullNameCol || fullNameCol <= 0) {
-      fullNameCol = 2; // Column B
-    }
-  }
-
   if (lastRow >= firstDataRow) {
-    var nameValues = sheet.getRange(firstDataRow, fullNameCol, lastRow - headerRow, 1).getValues();
+    var nameValues = sheet.getRange(firstDataRow, MEMBERS_FULL_NAME_COL, lastRow - MEMBERS_HEADER_ROW, 1).getValues();
     for (var i = 0; i < nameValues.length; i++) {
       var fullName = nameValues[i][0];
       if (fullName && String(fullName).trim()) {
@@ -298,20 +227,12 @@ function getCachedFullNameColumn(sheetName, headerRow, fullNameCol, cacheKey) {
   // CacheService values are capped at 100KB; don't let a cache failure
   // (e.g. a very large member list) break search — just skip caching.
   try {
-    cache.put(cacheKey, JSON.stringify(names), ACTIVE_MEMBERS_CACHE_TTL_SECONDS);
+    cache.put(ACTIVE_MEMBERS_CACHE_KEY, JSON.stringify(names), ACTIVE_MEMBERS_CACHE_TTL_SECONDS);
   } catch (err) {
     // Skip caching.
   }
 
   return names;
-}
-
-function getMemberNamesCached() {
-  return getCachedFullNameColumn(MEMBERS_SHEET, MEMBERS_HEADER_ROW, MEMBERS_FULL_NAME_COL, ACTIVE_MEMBERS_CACHE_KEY);
-}
-
-function getUnityNamesCached() {
-  return getCachedFullNameColumn(UNITY_SHEET_NAME, UNITY_HEADER_ROW, UNITY_FULL_NAME_COL, UNITY_NAMES_CACHE_KEY);
 }
 
 /**
@@ -329,34 +250,6 @@ function searchMembers(query) {
   var names = getMemberNamesCached();
   if (names === null) {
     return { success: false, error: '"' + MEMBERS_SHEET + '" sheet not found.' };
-  }
-
-  var results = [];
-  for (var i = 0; i < names.length; i++) {
-    if (names[i].toLowerCase().indexOf(q) !== -1) {
-      results.push({ memberId: names[i], fullName: names[i] });
-      if (results.length >= MAX_SEARCH_RESULTS) break;
-    }
-  }
-
-  return { success: true, results: results };
-}
-
-/**
- * searchUnity — same shape and limits as searchMembers, but reads the
- * Unity Sunday registration sheet instead, to tell someone whether
- * they've already registered. Read-only: there's no write counterpart,
- * since registering happens on the Google Form itself.
- */
-function searchUnityRegistrations(query) {
-  var q = String(query).trim().toLowerCase();
-  if (!q) {
-    return { success: true, results: [] };
-  }
-
-  var names = getUnityNamesCached();
-  if (names === null) {
-    return { success: false, error: '"' + UNITY_SHEET_NAME + '" sheet not found.' };
   }
 
   var results = [];
@@ -543,7 +436,16 @@ function exportAttendance() {
  *
  * Column mapping below is positional, confirmed against a REAL test
  * submission on the live sheet (not just the blank form definition):
- *   "Form Responses 4" (the guest form's response tab):
+ *   "First Timers Form Responses" (the guest form's response tab — IMPORTANT:
+ *     this is matched by NAME, so if this tab is ever renamed again, set
+ *     the NEW_GUEST_FORM_RESPONSES_SHEET script property to the new name
+ *     or the trigger will silently stop syncing, exactly as happened
+ *     between roughly August and November 2026 when this tab was renamed
+ *     from "Form Responses 4" without updating this script — dozens of
+ *     real guest submissions sat unsynced that whole time, caught only
+ *     when checked by hand. See backfillMissingGuests() below for how
+ *     that backlog was recovered; if this ever happens again, that
+ *     function (updated with the then-current tab name) is the fix.):
  *     A Timestamp | B Email Address (auto-collected — the submitter's own
  *     Google account email, NOT a typed answer; see note below) |
  *     C Full name | D Phone Number | E Home Address |
@@ -566,7 +468,11 @@ function exportAttendance() {
  * for the form, and it's whichever Google account the submitter is
  * signed into, not necessarily an address they typed. If guests submit
  * from a shared/unsigned-in device, this column may be blank or wrong;
- * treat it as best-effort, not a verified contact email.
+ * treat it as best-effort, not a verified contact email. It IS, however,
+ * useful for duplicate detection — see nameOrEmailAlreadyExists below:
+ * someone who fills in a fuller/corrected name on a later submission
+ * (e.g. "Samuel" the first time, "Samuel Ajayi" when a staff member
+ * re-asked them) won't match by name, but will match by this email.
  *
  * A spreadsheet-level trigger fires on a submission to ANY form linked
  * anywhere in this spreadsheet (e.g. the separate Leaders & Stewards
@@ -600,7 +506,7 @@ function exportAttendance() {
  *    that test row.
  */
 var NEW_GUEST_FORM_RESPONSES_SHEET =
-  PropertiesService.getScriptProperties().getProperty('NEW_GUEST_FORM_RESPONSES_SHEET') || 'Form Responses 4';
+  PropertiesService.getScriptProperties().getProperty('NEW_GUEST_FORM_RESPONSES_SHEET') || 'First Timers Form Responses';
 var MEMBERS_GENDER_COL = Number(PropertiesService.getScriptProperties().getProperty('MEMBERS_GENDER_COL')) || 3;
 var MEMBERS_PHONE_COL = Number(PropertiesService.getScriptProperties().getProperty('MEMBERS_PHONE_COL')) || 7;
 var MEMBERS_EMAIL_COL = Number(PropertiesService.getScriptProperties().getProperty('MEMBERS_EMAIL_COL')) || 8;
@@ -629,11 +535,13 @@ function onNewGuestFormSubmit(e) {
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
-    // A guest who already exists (re-submitted the form, or is actually
-    // a returning member who used the wrong button) shouldn't get a
-    // second, duplicate row — that would just split their attendance
-    // across two rows in future search results.
-    if (nameAlreadyExists(sheet, fullName)) return;
+    // A guest who already exists (re-submitted the form, is actually a
+    // returning member who used the wrong button, or gave a fuller name
+    // on a second submission that a staff member already typed in by
+    // hand — see the email note above) shouldn't get a second, duplicate
+    // row — that would just split their attendance across two rows in
+    // future search results.
+    if (nameOrEmailAlreadyExists(sheet, fullName, email)) return;
 
     var targetRow = firstEmptyGuestRow(sheet);
     sheet.getRange(targetRow, MEMBERS_FULL_NAME_COL).setValue(fullName);
@@ -683,4 +591,106 @@ function nameAlreadyExists(sheet, fullName) {
     if (value && String(value).trim().toLowerCase() === target) return true;
   }
   return false;
+}
+
+function emailAlreadyExists(sheet, email) {
+  var firstDataRow = MEMBERS_HEADER_ROW + 1;
+  var lastRow = sheet.getLastRow();
+  if (lastRow < firstDataRow) return false;
+
+  var emailValues = sheet.getRange(firstDataRow, MEMBERS_EMAIL_COL, lastRow - MEMBERS_HEADER_ROW, 1).getValues();
+  var target = email.trim().toLowerCase();
+  for (var i = 0; i < emailValues.length; i++) {
+    var value = emailValues[i][0];
+    if (value && String(value).trim().toLowerCase() === target) return true;
+  }
+  return false;
+}
+
+/**
+ * A name match alone misses the "typed a fuller/corrected name on a
+ * later submission" case (see the email note in the doc comment above);
+ * an email match alone would misfire for guests sharing a household
+ * Google account. Checking both, OR'd together, catches the real
+ * duplicate cases this has actually hit without over-matching.
+ */
+function nameOrEmailAlreadyExists(sheet, fullName, email) {
+  if (nameAlreadyExists(sheet, fullName)) return true;
+  if (email && emailAlreadyExists(sheet, email)) return true;
+  return false;
+}
+
+/**
+ * ONE-TIME BACKFILL — run this manually (select it in the function
+ * dropdown at the top of the Apps Script editor, then click Run) if
+ * NEW_GUEST_FORM_RESPONSES_SHEET was ever wrong for a while (wrong
+ * default, or the tab got renamed) and real submissions piled up
+ * unsynced. It is SAFE to run more than once or on a tab with no
+ * backlog: nameOrEmailAlreadyExists skips everyone already in Guest
+ * (added either by this trigger or copied in by hand), so it only ever
+ * adds genuinely missing guests. Logs what it did — View → Logs (or the
+ * Executions page) after running to see who was added vs. skipped, and
+ * review the "added" list before trusting it, since a name this script
+ * has no way to recognize as a duplicate (a nickname, a typo, a
+ * different email with no name match) could still slip through as a
+ * false "new" entry.
+ */
+function backfillMissingGuests() {
+  var responseSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(NEW_GUEST_FORM_RESPONSES_SHEET);
+  if (!responseSheet) {
+    Logger.log('Response sheet not found: "' + NEW_GUEST_FORM_RESPONSES_SHEET + '"');
+    return;
+  }
+  var guestSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MEMBERS_SHEET);
+  if (!guestSheet) {
+    Logger.log('"' + MEMBERS_SHEET + '" sheet not found.');
+    return;
+  }
+
+  var lastRow = responseSheet.getLastRow();
+  if (lastRow < 2) {
+    Logger.log('No responses to process.');
+    return;
+  }
+  var data = responseSheet.getRange(2, 1, lastRow - 1, 7).getValues();
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  var added = [];
+  var skipped = [];
+  try {
+    for (var i = 0; i < data.length; i++) {
+      var row = data[i];
+      var fullName = row[2] ? String(row[2]).trim() : '';
+      // "test name" was this sync feature's own throwaway test submission,
+      // not a real guest — never backfill it.
+      if (!fullName || fullName.toLowerCase() === 'test name') continue;
+
+      var email = row[1] ? String(row[1]).trim() : '';
+      var phone = row[3] ? String(row[3]).trim() : '';
+      var address = row[4] ? String(row[4]).trim() : '';
+      var howHeard = row[5] ? String(row[5]).trim() : '';
+      var gender = row[6] ? String(row[6]).trim() : '';
+
+      if (nameOrEmailAlreadyExists(guestSheet, fullName, email)) {
+        skipped.push(fullName);
+        continue;
+      }
+
+      var targetRow = firstEmptyGuestRow(guestSheet);
+      guestSheet.getRange(targetRow, MEMBERS_FULL_NAME_COL).setValue(fullName);
+      if (gender) guestSheet.getRange(targetRow, MEMBERS_GENDER_COL).setValue(gender);
+      if (phone) guestSheet.getRange(targetRow, MEMBERS_PHONE_COL).setValue(phone);
+      if (email) guestSheet.getRange(targetRow, MEMBERS_EMAIL_COL).setValue(email);
+      if (address) guestSheet.getRange(targetRow, MEMBERS_ADDRESS_COL).setValue(address);
+      if (howHeard) guestSheet.getRange(targetRow, MEMBERS_HOW_HEARD_COL).setValue(howHeard);
+      added.push(fullName);
+    }
+    CacheService.getScriptCache().remove(ACTIVE_MEMBERS_CACHE_KEY);
+  } finally {
+    lock.releaseLock();
+  }
+
+  Logger.log('Added ' + added.length + ': ' + added.join(', '));
+  Logger.log('Already present, skipped ' + skipped.length + ': ' + skipped.join(', '));
 }

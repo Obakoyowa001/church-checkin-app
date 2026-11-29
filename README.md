@@ -105,7 +105,6 @@ cp .env.example .env.local
 | `ADMIN_PASSWORD` | A password for `/admin`, shared verbally with whoever needs it |
 | `ADMIN_SESSION_SECRET` | Another random string (`openssl rand -hex 32`), used to sign the admin session cookie |
 | `NEW_MEMBER_FORM_URL` | The public URL of your existing first-time-guest Google Form |
-| `UNITY_SUNDAY_FORM_URL` | The public URL of your Unity Sunday registration Google Form |
 
 None of these are exposed to the browser except `NEW_MEMBER_FORM_URL`, which
 is just a public link — it's read server-side and rendered into the "I've
@@ -122,7 +121,6 @@ npm run dev
 
 - Home (new vs. returning chooser): http://localhost:3000
 - Returning-member check-in: http://localhost:3000/checkin
-- Unity Sunday (check registration / register): http://localhost:3000/unity-sunday
 - Admin: http://localhost:3000/admin (prompts for `ADMIN_PASSWORD`)
 
 ### Seeding test data
@@ -168,8 +166,8 @@ submit, so they never need copying by hand:
 1. **Link the form to this spreadsheet**, if you haven't already: open the
    form → **Responses** tab → click the green Sheets icon (or **⋮ → Select
    response destination**) → choose this spreadsheet. Every submission now
-   appends a row to that form's own response tab here (e.g. "Form
-   Responses 4").
+   appends a row to that form's own response tab here (e.g. "First Timers
+   Form Responses").
 2. **Add the sync trigger**: in the same Apps Script project from step 2
    above (`Code.gs` already includes the `onNewGuestFormSubmit` function),
    open **Triggers** (clock icon, left sidebar) → **+ Add Trigger**:
@@ -207,6 +205,21 @@ Email column only fills in if "Collect email addresses" is on for the
 form, and it's whichever Google account the submitter is signed into at
 the time, not necessarily an address they typed. Treat it as best-effort
 if guests may submit from a shared or signed-out device.
+
+**If this ever stops syncing again: check the tab name first.** The
+sync matches `NEW_GUEST_FORM_RESPONSES_SHEET` against the response tab's
+name exactly — if that tab is ever renamed, the trigger doesn't error,
+it just silently stops matching and nothing syncs. This already happened
+once (the tab was renamed from "Form Responses 4" to "First Timers Form
+Responses" without updating the script), and about 60 real guest
+submissions piled up over roughly three months before anyone noticed,
+because nothing *looked* broken — the form kept accepting submissions
+normally the whole time. If it happens again: update the
+`NEW_GUEST_FORM_RESPONSES_SHEET` Script Property (or the default in
+`Code.gs`) to the tab's current name, then run `backfillMissingGuests`
+once from the Apps Script editor's function dropdown — it's safe to run
+even if there's no backlog (it skips everyone already in Guest, matched
+by name or email) and logs exactly who it added.
 
 ---
 
