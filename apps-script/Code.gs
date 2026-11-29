@@ -180,17 +180,24 @@ function dateCellToYmd(cellValue) {
   return Utilities.formatDate(d, Session.getScriptTimeZone(), 'yyyy-MM-dd');
 }
 
-/** Returns the 0-indexed position of today's date column within
- * headerRowValues, or -1 if no matching column exists. "Today" is
- * evaluated in the spreadsheet's timezone — see dateCellToYmd. */
-function findTodayColumnIndex(headerRowValues) {
-  var today = todayString();
+/** Returns the 0-indexed position of the column within headerRowValues
+ * whose date matches ymd ('yyyy-MM-dd'), or -1 if none does. Comparison
+ * is via dateCellToYmd, so it's timezone-safe the same way everywhere
+ * else in this file is. */
+function findDateColumnIndexByYmd(headerRowValues, ymd) {
   for (var c = 0; c < headerRowValues.length; c++) {
-    if (dateCellToYmd(headerRowValues[c]) === today) {
+    if (dateCellToYmd(headerRowValues[c]) === ymd) {
       return c;
     }
   }
   return -1;
+}
+
+/** Returns the 0-indexed position of today's date column within
+ * headerRowValues, or -1 if no matching column exists. "Today" is
+ * evaluated in the spreadsheet's timezone — see dateCellToYmd. */
+function findTodayColumnIndex(headerRowValues) {
+  return findDateColumnIndexByYmd(headerRowValues, todayString());
 }
 
 /**
@@ -455,6 +462,10 @@ function exportAttendance() {
  *     MEMBERS_GENDER_COL (C) | Phone → col MEMBERS_PHONE_COL (G) |
  *     Email → col MEMBERS_EMAIL_COL (H) | Address → col
  *     MEMBERS_ADDRESS_COL (I) | How-heard → col MEMBERS_HOW_HEARD_COL (K).
+ *     Also, from the response's own Timestamp (not a form question):
+ *     First Time Date → col MEMBERS_FIRST_TIME_DATE_COL (D), and the
+ *     matching per-service attendance checkbox for that same date is
+ *     ticked if a column for it exists — see markFirstTimeDateAndAttendance.
  * If you ever edit the form's questions (add/remove/reorder), the
  * response tab's columns shift with them and this mapping must be
  * updated to match — it does NOT read questions by title, only by
@@ -508,6 +519,7 @@ function exportAttendance() {
 var NEW_GUEST_FORM_RESPONSES_SHEET =
   PropertiesService.getScriptProperties().getProperty('NEW_GUEST_FORM_RESPONSES_SHEET') || 'First Timers Form Responses';
 var MEMBERS_GENDER_COL = Number(PropertiesService.getScriptProperties().getProperty('MEMBERS_GENDER_COL')) || 3;
+var MEMBERS_FIRST_TIME_DATE_COL = Number(PropertiesService.getScriptProperties().getProperty('MEMBERS_FIRST_TIME_DATE_COL')) || 4;
 var MEMBERS_PHONE_COL = Number(PropertiesService.getScriptProperties().getProperty('MEMBERS_PHONE_COL')) || 7;
 var MEMBERS_EMAIL_COL = Number(PropertiesService.getScriptProperties().getProperty('MEMBERS_EMAIL_COL')) || 8;
 var MEMBERS_ADDRESS_COL = Number(PropertiesService.getScriptProperties().getProperty('MEMBERS_ADDRESS_COL')) || 9;
@@ -520,6 +532,7 @@ function onNewGuestFormSubmit(e) {
   if (e.range.getSheet().getName() !== NEW_GUEST_FORM_RESPONSES_SHEET) return;
 
   var row = e.values; // 0-indexed: row[0] = column A, row[1] = column B, ...
+  var timestamp = row[0];
   var fullName = row[2] ? String(row[2]).trim() : '';
   if (!fullName) return;
 
@@ -550,6 +563,7 @@ function onNewGuestFormSubmit(e) {
     if (email) sheet.getRange(targetRow, MEMBERS_EMAIL_COL).setValue(email);
     if (address) sheet.getRange(targetRow, MEMBERS_ADDRESS_COL).setValue(address);
     if (howHeard) sheet.getRange(targetRow, MEMBERS_HOW_HEARD_COL).setValue(howHeard);
+    markFirstTimeDateAndAttendance(sheet, targetRow, timestamp);
 
     // Let the very next search see them, instead of waiting out the
     // 15-minute search cache.
@@ -577,6 +591,44 @@ function firstEmptyGuestRow(sheet) {
     }
   }
   return firstDataRow;
+}
+
+/**
+ * Sets a guest's First Time Date to the date they submitted the form —
+ * that's the Sunday (or whatever service) they actually first came — and
+ * ticks the matching per-service attendance checkbox for that same date,
+ * if a column for it exists. Never overwrites an existing First Time
+ * Date (so it's safe to call on a row that already has one, e.g. from a
+ * repeat submission) and never un-ticks or re-ticks an already-true
+ * attendance cell.
+ *
+ * timestampValue is whatever the form response's Timestamp cell holds
+ * (a Date, same shape dateCellToYmd already handles elsewhere in this
+ * file). headerValues is optional — pass the Guest sheet's header row if
+ * you already have it (e.g. backfilling many rows in a loop) to avoid
+ * re-reading it on every call; omitted, it reads it itself.
+ */
+function markFirstTimeDateAndAttendance(guestSheet, targetRow, timestampValue, headerValues) {
+  var ymd = dateCellToYmd(timestampValue);
+  if (!ymd) return;
+
+  var firstTimeCell = guestSheet.getRange(targetRow, MEMBERS_FIRST_TIME_DATE_COL);
+  if (!firstTimeCell.getValue()) {
+    firstTimeCell.setValue(Utilities.parseDate(ymd, Session.getScriptTimeZone(), 'yyyy-MM-dd'));
+  }
+
+  if (!headerValues) {
+    headerValues = guestSheet.getRange(MEMBERS_HEADER_ROW, 1, 1, guestSheet.getLastColumn()).getValues()[0];
+  }
+  var dateColIndex = findDateColumnIndexByYmd(headerValues, ymd);
+  if (dateColIndex === -1) {
+    Logger.log('No attendance column for ' + ymd + ' (Guest row ' + targetRow + ') — First Time Date set, attendance not ticked.');
+    return;
+  }
+  var attendanceCell = guestSheet.getRange(targetRow, dateColIndex + 1);
+  if (attendanceCell.getValue() !== true) {
+    attendanceCell.setValue(true);
+  }
 }
 
 function nameAlreadyExists(sheet, fullName) {
@@ -641,8 +693,14 @@ function nameOrEmailAlreadyExists(sheet, fullName, email) {
  * — on a sheet this size, with this many columns and this much
  * formatting, that took several minutes and risked hitting Apps
  * Script's execution time limit) and writes every new guest's row in a
- * single batched range write at the end, instead of up to 6 separate
+ * single batched range write at the end, instead of up to 6+ separate
  * setValue calls per guest.
+ *
+ * Also sets First Time Date to the date they submitted the form, and
+ * ticks the matching per-service attendance column for that date if one
+ * exists (if none does — e.g. they submitted outside a day this sheet
+ * has a column for — First Time Date is still set, just logged as
+ * "no attendance column found").
  */
 function backfillMissingGuests() {
   var responseSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(NEW_GUEST_FORM_RESPONSES_SHEET);
@@ -667,6 +725,7 @@ function backfillMissingGuests() {
   lock.waitLock(30000);
   var added = [];
   var skipped = [];
+  var noDateColumnFor = [];
   try {
     var firstDataRow = MEMBERS_HEADER_ROW + 1;
     var guestLastRow = guestSheet.getLastRow();
@@ -680,6 +739,7 @@ function backfillMissingGuests() {
     var existingEmails = existingCount > 0
       ? guestSheet.getRange(firstDataRow, MEMBERS_EMAIL_COL, existingCount, 1).getValues()
       : [];
+    var headerValues = guestSheet.getRange(MEMBERS_HEADER_ROW, 1, 1, guestSheet.getLastColumn()).getValues()[0];
 
     var seenNames = {};
     var seenEmails = {};
@@ -728,6 +788,20 @@ function backfillMissingGuests() {
       if (email) values[MEMBERS_EMAIL_COL] = email;
       if (address) values[MEMBERS_ADDRESS_COL] = address;
       if (howHeard) values[MEMBERS_HOW_HEARD_COL] = howHeard;
+
+      // First Time Date = the date they submitted the form, and tick the
+      // matching attendance column for that same date, if one exists.
+      var ymd = dateCellToYmd(row[0]);
+      if (ymd) {
+        values[MEMBERS_FIRST_TIME_DATE_COL] = Utilities.parseDate(ymd, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+        var dateColIndex = findDateColumnIndexByYmd(headerValues, ymd);
+        if (dateColIndex !== -1) {
+          values[dateColIndex + 1] = true;
+        } else {
+          noDateColumnFor.push(fullName + ' (' + ymd + ')');
+        }
+      }
+
       writes.push({ row: nextTargetRow, values: values });
 
       seenNames[nameKey] = true;
@@ -752,4 +826,129 @@ function backfillMissingGuests() {
 
   Logger.log('Added ' + added.length + ': ' + added.join(', '));
   Logger.log('Already present, skipped ' + skipped.length + ': ' + skipped.join(', '));
+  if (noDateColumnFor.length > 0) {
+    Logger.log('First Time Date set, but no attendance column found for ' + noDateColumnFor.length + ': ' + noDateColumnFor.join(', '));
+  }
+}
+
+/**
+ * ONE-TIME CORRECTION — run this manually (function dropdown → Run),
+ * same as backfillMissingGuests. For guests who already have a row in
+ * Guest (whether added by onNewGuestFormSubmit before this First-Time-
+ * Date logic existed, by backfillMissingGuests before the same, or
+ * copied in by hand by a staff member) but have no First Time Date set,
+ * this matches them back to their original form response (by name, then
+ * by email) and fills it in from that response's Timestamp, ticking the
+ * matching attendance column too if one exists for that date.
+ *
+ * Only ever touches a row whose First Time Date is currently BLANK —
+ * never overwrites one that's already set, for any reason. Safe to run
+ * more than once; rows it already fixed are simply skipped the next
+ * time. Logs what it did.
+ */
+function backfillFirstTimeDates() {
+  var responseSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(NEW_GUEST_FORM_RESPONSES_SHEET);
+  if (!responseSheet) {
+    Logger.log('Response sheet not found: "' + NEW_GUEST_FORM_RESPONSES_SHEET + '"');
+    return;
+  }
+  var guestSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MEMBERS_SHEET);
+  if (!guestSheet) {
+    Logger.log('"' + MEMBERS_SHEET + '" sheet not found.');
+    return;
+  }
+
+  var responseLastRow = responseSheet.getLastRow();
+  if (responseLastRow < 2) {
+    Logger.log('No responses to process.');
+    return;
+  }
+  var responses = responseSheet.getRange(2, 1, responseLastRow - 1, 7).getValues();
+
+  var firstDataRow = MEMBERS_HEADER_ROW + 1;
+  var guestLastRow = guestSheet.getLastRow();
+  var existingCount = Math.max(0, guestLastRow - MEMBERS_HEADER_ROW);
+  if (existingCount === 0) {
+    Logger.log('"' + MEMBERS_SHEET + '" has no data rows.');
+    return;
+  }
+
+  var names = guestSheet.getRange(firstDataRow, MEMBERS_FULL_NAME_COL, existingCount, 1).getValues();
+  var emails = guestSheet.getRange(firstDataRow, MEMBERS_EMAIL_COL, existingCount, 1).getValues();
+  var firstTimeDates = guestSheet.getRange(firstDataRow, MEMBERS_FIRST_TIME_DATE_COL, existingCount, 1).getValues();
+  var headerValues = guestSheet.getRange(MEMBERS_HEADER_ROW, 1, 1, guestSheet.getLastColumn()).getValues()[0];
+
+  var nameToOffset = {};
+  var emailToOffset = {};
+  for (var r = 0; r < names.length; r++) {
+    var existingName = names[r][0];
+    if (existingName && String(existingName).trim()) {
+      nameToOffset[String(existingName).trim().toLowerCase()] = r;
+    }
+    var existingEmail = emails[r] ? emails[r][0] : '';
+    if (existingEmail && String(existingEmail).trim()) {
+      emailToOffset[String(existingEmail).trim().toLowerCase()] = r;
+    }
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  var filled = [];
+  var alreadySet = [];
+  var noMatch = [];
+  var noDateColumnFor = [];
+  try {
+    for (var i = 0; i < responses.length; i++) {
+      var row = responses[i];
+      var fullName = row[2] ? String(row[2]).trim() : '';
+      if (!fullName || fullName.toLowerCase() === 'test name') continue;
+      var email = row[1] ? String(row[1]).trim() : '';
+
+      var offset = nameToOffset[fullName.toLowerCase()];
+      if (offset === undefined && email) offset = emailToOffset[email.toLowerCase()];
+      if (offset === undefined) {
+        noMatch.push(fullName);
+        continue;
+      }
+
+      if (firstTimeDates[offset][0]) {
+        alreadySet.push(fullName);
+        continue;
+      }
+
+      var ymd = dateCellToYmd(row[0]);
+      if (!ymd) {
+        noMatch.push(fullName + ' (no usable timestamp)');
+        continue;
+      }
+
+      var guestRow = firstDataRow + offset;
+      guestSheet.getRange(guestRow, MEMBERS_FIRST_TIME_DATE_COL)
+        .setValue(Utilities.parseDate(ymd, Session.getScriptTimeZone(), 'yyyy-MM-dd'));
+      // Mark in-memory too, so a second response row matching the same
+      // guest (e.g. a repeat submission) doesn't try to process them again.
+      firstTimeDates[offset][0] = ymd;
+
+      var dateColIndex = findDateColumnIndexByYmd(headerValues, ymd);
+      if (dateColIndex === -1) {
+        noDateColumnFor.push(fullName + ' (' + ymd + ')');
+      } else {
+        var attendanceCell = guestSheet.getRange(guestRow, dateColIndex + 1);
+        if (attendanceCell.getValue() !== true) attendanceCell.setValue(true);
+      }
+
+      filled.push(fullName + ' (' + ymd + ')');
+    }
+  } finally {
+    lock.releaseLock();
+  }
+
+  Logger.log('First Time Date filled for ' + filled.length + ': ' + filled.join(', '));
+  Logger.log('Already had a First Time Date, left alone ' + alreadySet.length + ': ' + alreadySet.join(', '));
+  if (noDateColumnFor.length > 0) {
+    Logger.log('Date filled, but no attendance column found for ' + noDateColumnFor.length + ': ' + noDateColumnFor.join(', '));
+  }
+  if (noMatch.length > 0) {
+    Logger.log('No matching Guest row found for ' + noMatch.length + ': ' + noMatch.join(', '));
+  }
 }
