@@ -626,7 +626,7 @@ function nameOrEmailAlreadyExists(sheet, fullName, email) {
  * NEW_GUEST_FORM_RESPONSES_SHEET was ever wrong for a while (wrong
  * default, or the tab got renamed) and real submissions piled up
  * unsynced. It is SAFE to run more than once or on a tab with no
- * backlog: nameOrEmailAlreadyExists skips everyone already in Guest
+ * backlog: skips everyone already in Guest, matched by name or email
  * (added either by this trigger or copied in by hand), so it only ever
  * adds genuinely missing guests. Logs what it did — View → Logs (or the
  * Executions page) after running to see who was added vs. skipped, and
@@ -634,6 +634,15 @@ function nameOrEmailAlreadyExists(sheet, fullName, email) {
  * has no way to recognize as a duplicate (a nickname, a typo, a
  * different email with no name match) could still slip through as a
  * false "new" entry.
+ *
+ * Reads the Guest sheet's name/email columns ONCE into memory up front
+ * (rather than re-scanning hundreds of rows from scratch for every one
+ * of the form's responses, which is what an earlier version of this did
+ * — on a sheet this size, with this many columns and this much
+ * formatting, that took several minutes and risked hitting Apps
+ * Script's execution time limit) and writes every new guest's row in a
+ * single batched range write at the end, instead of up to 6 separate
+ * setValue calls per guest.
  */
 function backfillMissingGuests() {
   var responseSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(NEW_GUEST_FORM_RESPONSES_SHEET);
@@ -647,20 +656,53 @@ function backfillMissingGuests() {
     return;
   }
 
-  var lastRow = responseSheet.getLastRow();
-  if (lastRow < 2) {
+  var responseLastRow = responseSheet.getLastRow();
+  if (responseLastRow < 2) {
     Logger.log('No responses to process.');
     return;
   }
-  var data = responseSheet.getRange(2, 1, lastRow - 1, 7).getValues();
+  var responses = responseSheet.getRange(2, 1, responseLastRow - 1, 7).getValues();
 
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
   var added = [];
   var skipped = [];
   try {
-    for (var i = 0; i < data.length; i++) {
-      var row = data[i];
+    var firstDataRow = MEMBERS_HEADER_ROW + 1;
+    var guestLastRow = guestSheet.getLastRow();
+    var existingCount = Math.max(0, guestLastRow - MEMBERS_HEADER_ROW);
+
+    // One read each for the whole existing name/email columns, instead of
+    // one read per response row.
+    var existingNames = existingCount > 0
+      ? guestSheet.getRange(firstDataRow, MEMBERS_FULL_NAME_COL, existingCount, 1).getValues()
+      : [];
+    var existingEmails = existingCount > 0
+      ? guestSheet.getRange(firstDataRow, MEMBERS_EMAIL_COL, existingCount, 1).getValues()
+      : [];
+
+    var seenNames = {};
+    var seenEmails = {};
+    var lastNamedOffset = -1; // offset from firstDataRow of the last row that HAS a name
+    for (var n = 0; n < existingNames.length; n++) {
+      var existingName = existingNames[n][0];
+      if (existingName && String(existingName).trim()) {
+        seenNames[String(existingName).trim().toLowerCase()] = true;
+        lastNamedOffset = n;
+      }
+      var existingEmail = existingEmails[n] ? existingEmails[n][0] : '';
+      if (existingEmail && String(existingEmail).trim()) {
+        seenEmails[String(existingEmail).trim().toLowerCase()] = true;
+      }
+    }
+    var nextTargetRow = firstDataRow + lastNamedOffset + 1;
+
+    // { row: number, values: { col: value } } per new guest — written in
+    // one pass after the loop, since the target columns aren't contiguous.
+    var writes = [];
+
+    for (var i = 0; i < responses.length; i++) {
+      var row = responses[i];
       var fullName = row[2] ? String(row[2]).trim() : '';
       // "test name" was this sync feature's own throwaway test submission,
       // not a real guest — never backfill it.
@@ -672,21 +714,38 @@ function backfillMissingGuests() {
       var howHeard = row[5] ? String(row[5]).trim() : '';
       var gender = row[6] ? String(row[6]).trim() : '';
 
-      if (nameOrEmailAlreadyExists(guestSheet, fullName, email)) {
+      var nameKey = fullName.toLowerCase();
+      var emailKey = email.toLowerCase();
+      if (seenNames[nameKey] || (email && seenEmails[emailKey])) {
         skipped.push(fullName);
         continue;
       }
 
-      var targetRow = firstEmptyGuestRow(guestSheet);
-      guestSheet.getRange(targetRow, MEMBERS_FULL_NAME_COL).setValue(fullName);
-      if (gender) guestSheet.getRange(targetRow, MEMBERS_GENDER_COL).setValue(gender);
-      if (phone) guestSheet.getRange(targetRow, MEMBERS_PHONE_COL).setValue(phone);
-      if (email) guestSheet.getRange(targetRow, MEMBERS_EMAIL_COL).setValue(email);
-      if (address) guestSheet.getRange(targetRow, MEMBERS_ADDRESS_COL).setValue(address);
-      if (howHeard) guestSheet.getRange(targetRow, MEMBERS_HOW_HEARD_COL).setValue(howHeard);
+      var values = {};
+      values[MEMBERS_FULL_NAME_COL] = fullName;
+      if (gender) values[MEMBERS_GENDER_COL] = gender;
+      if (phone) values[MEMBERS_PHONE_COL] = phone;
+      if (email) values[MEMBERS_EMAIL_COL] = email;
+      if (address) values[MEMBERS_ADDRESS_COL] = address;
+      if (howHeard) values[MEMBERS_HOW_HEARD_COL] = howHeard;
+      writes.push({ row: nextTargetRow, values: values });
+
+      seenNames[nameKey] = true;
+      if (email) seenEmails[emailKey] = true;
       added.push(fullName);
+      nextTargetRow++;
     }
-    CacheService.getScriptCache().remove(ACTIVE_MEMBERS_CACHE_KEY);
+
+    for (var w = 0; w < writes.length; w++) {
+      var write = writes[w];
+      for (var col in write.values) {
+        guestSheet.getRange(write.row, Number(col)).setValue(write.values[col]);
+      }
+    }
+
+    if (added.length > 0) {
+      CacheService.getScriptCache().remove(ACTIVE_MEMBERS_CACHE_KEY);
+    }
   } finally {
     lock.releaseLock();
   }
