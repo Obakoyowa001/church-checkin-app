@@ -546,7 +546,15 @@ function onNewGuestFormSubmit(e) {
   if (!sheet) return;
 
   var lock = LockService.getScriptLock();
-  lock.waitLock(10000);
+  // 30s, not 10s — this sheet is large/heavily formatted enough that one
+  // submission's duplicate checks + writes can take a while on their own,
+  // and two submissions landing close together (two guests filling the
+  // form around the same time) can otherwise exceed a short wait and
+  // fail outright, with nothing written for the one that lost the race.
+  // If this ever still times out, nothing was synced for that
+  // submission — Apps Script emails a failure notice when it does (worth
+  // keeping on), and re-running backfillMissingGuests catches it up.
+  lock.waitLock(30000);
   try {
     // A guest who already exists (re-submitted the form, is actually a
     // returning member who used the wrong button, or gave a fuller name
