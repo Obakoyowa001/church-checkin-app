@@ -221,6 +221,32 @@ once from the Apps Script editor's function dropdown — it's safe to run
 even if there's no backlog (it skips everyone already in Guest, matched
 by name or email) and logs exactly who it added.
 
+**There's also a recurring safety net, and it's worth setting up.**
+Separately from the tab-rename failure mode above, `onNewGuestFormSubmit`
+has, at least once, shown as **Completed** (no error, no Failed status)
+for a real submission and still not actually written anything — caught
+only because `backfillMissingGuests`, run shortly after with its own
+independent read of the sheet, found the same guests genuinely missing.
+The exact cause wasn't pinned down with full certainty (a Sheets
+write-visibility delay is the leading suspect, which is why
+`SpreadsheetApp.flush()` was added right after the writes), so rather
+than rely on a fire-once trigger never silently missing again, there's
+now a `runGuestSync()` function (just calls both backfill functions) meant
+to run on a schedule:
+
+- Apps Script editor → **Triggers** → **+ Add Trigger**:
+  - Function: `runGuestSync`
+  - Deployment: `Head`
+  - Event source: `Time-driven`
+  - Type: pick something like "Minutes timer" → every 30 minutes
+  - Save
+
+This runs *alongside* `onNewGuestFormSubmit`, not instead of it — the
+live trigger still gives near-instant syncing in the normal case; this
+just guarantees nothing stays missing for more than half an hour even if
+the live trigger has another silent miss. It's a no-op (a few seconds,
+nothing changed) when there's nothing new to catch up.
+
 ---
 
 ## Notes

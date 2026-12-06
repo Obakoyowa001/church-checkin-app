@@ -572,6 +572,11 @@ function onNewGuestFormSubmit(e) {
     if (address) sheet.getRange(targetRow, MEMBERS_ADDRESS_COL).setValue(address);
     if (howHeard) sheet.getRange(targetRow, MEMBERS_HOW_HEARD_COL).setValue(howHeard);
     markFirstTimeDateAndAttendance(sheet, targetRow, timestamp);
+    // Force the writes above to actually commit before this execution
+    // ends, rather than potentially staying buffered — three real
+    // submissions completed without error yet left nothing written, and
+    // an unflushed write is one real candidate for how that can happen.
+    SpreadsheetApp.flush();
 
     // Let the very next search see them, instead of waiting out the
     // 15-minute search cache.
@@ -959,4 +964,32 @@ function backfillFirstTimeDates() {
   if (noMatch.length > 0) {
     Logger.log('No matching Guest row found for ' + noMatch.length + ': ' + noMatch.join(', '));
   }
+}
+
+/**
+ * SAFETY NET — set this up as a time-driven trigger (Triggers → + Add
+ * Trigger → Function: runGuestSync → Event source: Time-driven → every
+ * 30 minutes, say) IN ADDITION to the onNewGuestFormSubmit trigger, not
+ * instead of it.
+ *
+ * Why this exists: onNewGuestFormSubmit has, at least once, completed
+ * without error (no Failed status, no thrown exception, duration long
+ * enough to show it actually ran the real logic) and still not actually
+ * written the guest's row — confirmed by backfillMissingGuests finding
+ * the same "missing" guests shortly after, using a completely
+ * independent read of the live sheet. The exact cause wasn't pinned down
+ * with certainty (a Sheets write-visibility quirk is the leading
+ * candidate, which is why SpreadsheetApp.flush() was added to
+ * onNewGuestFormSubmit too) — but rather than keep chasing a rare,
+ * silent, hard-to-reproduce failure in a fire-once trigger, this makes
+ * the whole sync self-healing: whatever the live trigger misses, this
+ * catches within the schedule's interval, automatically, with no one
+ * needing to notice or run anything by hand.
+ *
+ * Both calls are safe on a schedule — each only touches what's actually
+ * missing/blank and is a no-op otherwise.
+ */
+function runGuestSync() {
+  backfillMissingGuests();
+  backfillFirstTimeDates();
 }
