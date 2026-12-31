@@ -32,6 +32,14 @@ export default function Home() {
         </div>
 
         <div className="mt-6 flex flex-shrink-0 flex-col gap-3">
+          <a
+            href="https://forms.gle/YLrA3x7hYFKp5cJV7"
+            className="fu-3 flex min-h-[68px] flex-col items-center justify-center rounded-full bg-red-500 px-6 py-3.5 text-center shadow-level2 ring-4 ring-red-500/20 transition hover:brightness-95 active:scale-[0.98]"
+          >
+            <span className="text-[18px] font-bold leading-tight text-white">End of Year Mega service</span>
+            <span className="mt-0.5 text-sm font-medium leading-tight text-white/90">Fill the form →</span>
+          </a>
+
           <Link
             href="/checkin"
             className="fu-4 flex min-h-[64px] flex-col items-center justify-center rounded-full bg-navy-800 px-6 py-3 text-center shadow-level1 transition active:scale-[0.98]"
@@ -54,14 +62,6 @@ export default function Home() {
               <span className="mt-0.5 text-sm leading-tight text-ink-muted">Please see someone at the welcome desk</span>
             </div>
           )}
-
-          <a
-            href="https://forms.gle/YLrA3x7hYFKp5cJV7"
-            className="fu-4 flex min-h-[64px] flex-col items-center justify-center rounded-full border-[1.5px] border-blue-100 bg-white px-6 py-3 text-center transition active:scale-[0.98]"
-          >
-            <span className="text-[17px] font-semibold leading-tight text-navy-800">End of Year Mega service</span>
-            <span className="mt-0.5 text-sm leading-tight text-ink-muted">Fill the form</span>
-          </a>
         </div>
 
         <p className="fu-4 mt-5 flex-shrink-0 text-center text-sm leading-tight">
