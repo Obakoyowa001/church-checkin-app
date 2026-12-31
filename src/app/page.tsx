@@ -54,6 +54,14 @@ export default function Home() {
               <span className="mt-0.5 text-sm leading-tight text-ink-muted">Please see someone at the welcome desk</span>
             </div>
           )}
+
+          <a
+            href="https://forms.gle/YLrA3x7hYFKp5cJV7"
+            className="fu-4 flex min-h-[64px] flex-col items-center justify-center rounded-full border-[1.5px] border-blue-100 bg-white px-6 py-3 text-center transition active:scale-[0.98]"
+          >
+            <span className="text-[17px] font-semibold leading-tight text-navy-800">End of Year Mega service</span>
+            <span className="mt-0.5 text-sm leading-tight text-ink-muted">Fill the form</span>
+          </a>
         </div>
 
         <p className="fu-4 mt-5 flex-shrink-0 text-center text-sm leading-tight">
